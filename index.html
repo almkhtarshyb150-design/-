@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>تواصل</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<style>
+*{box-sizing:border-box;font-family:Arial}
+body{margin:0;background:#f0f2f5;height:100dvh;display:flex;flex-direction:column}
+header{background:#2563eb;color:white;padding:17px;text-align:center;font-size:21px;font-weight:bold}
+.page{padding:18px}
+input,button{padding:12px;border-radius:10px;font-size:16px}
+input{border:1px solid #ccc;width:100%;margin:7px 0}
+button{border:0;background:#2563eb;color:white;cursor:pointer;margin:4px}
+.hidden{display:none!important}
+#authPage{max-width:430px;width:90%;margin:auto;background:white;border-radius:14px}
+#chatPage{flex:1;min-height:0;display:flex;flex-direction:column}
+.toolbar{display:flex;justify-content:space-between;align-items:center;padding:7px}
+.rooms{display:flex;gap:8px;padding:10px;background:#ddd;overflow-x:auto}
+.room{background:white;color:#222;white-space:nowrap}
+.room.active{background:#2563eb;color:white}
+#chat{flex:1;overflow-y:auto;padding:12px}
+.msg{max-width:80%;padding:12px;margin:9px 0;border-radius:13px;overflow-wrap:anywhere}
+.me{background:#2563eb;color:white;margin-right:auto}
+.other{background:#e5e7eb;color:#111;margin-left:auto}
+.msg img{max-width:200px;width:100%;border-radius:10px}
+.name{font-size:12px;font-weight:bold;margin-bottom:5px}
+.input-area{display:flex;gap:5px;padding:9px;background:white}
+.input-area input{margin:0;min-width:0;flex:1}
+#status{font-size:12px;color:white;text-align:center}
+</style>
+</head>
+
+<body>
+
+<header>
+💬 تواصل
+<div id="status">الاتصال</div>
+</header>
+
+<div id="authPage" class="page">
+<h2 id="authTitle">تسجيل الدخول</h2>
+<input id="email" type="email" placeholder="البريد الإلكتروني">
+<input id="password" type="password" placeholder="كلمة المرور">
+<button id="authBtn">دخول</button>
+<button id="switchBtn">إنشاء حساب جديد</button>
+<p id="authError"></p>
+</div>
+
+<div id="profilePage" class="page hidden">
+<h2>الملف الشخصي</h2>
+<input id="username" placeholder="اسم المستخدم">
+<button id="saveProfile">حفظ</button>
+<button id="backChat">رجوع</button>
+</div>
+
+<div id="chatPage" class="hidden">
+
+<div class="toolbar">
+<button id="profileBtn">👤 الملف الشخصي</button>
+<button id="logoutBtn">خروج</button>
+</div>
+
+<div class="rooms" id="rooms"></div>
+
+<div id="chat"></div>
+
+<div class="input-area">
+<input id="file" type="file" accept="image/*" hidden>
+<button id="imageBtn">🖼️</button>
+<input id="message" placeholder="اكتب رسالتك...">
+<button id="sendBtn">إرسال</button>
+</div>
+
+</div>
+
+<script>
+const SUPABASE_URL = "ضع رابط مشروع Supabase";
+const SUPABASE_PUBLISHABLE_KEY = "ضع مفتاح sb_publishable";
+
+const db = window.supabase.createClient(
+  SUPABASE_URL,
+  SUPABASE_PUBLISHABLE_KEY
+);
+
+let user = null;
+let roomId = null;
+let channel = null;
+let isRegister = false;
+
+const $ = id => document.getElementById(id);
+
+function show(id){
+  ["authPage","profilePage","chatPage"].forEach(x=>{
+    $(x).classList.add("hidden");
+  });
+  $(id).classList.remove("hidden");
+}
+
+function error(message){
+  $("authError").textContent = message;
+}
+
+// التسجيل والدخول
+$("switchBtn").onclick=()=>{
+  isRegister=!isRegister;
+  $("authTitle").textContent=isRegister?
+    "إنشاء حساب جديد":"تسجيل الدخول";
+  $("authBtn").textContent=isRegister?"تسجيل":"دخول";
+};
+
+$("authBtn").onclick=async()=>{
+  const email=$("email").value.trim();
+  const password=$("password").value;
+
+  if(!email || password.length<6){
+    error("أدخل البريد وكلمة مرور من 6 أحرف على الأقل");
+    return;
+  }
+
+  $("authBtn").disabled=true;
+
+  try{
+    let result;
+
+    if(isRegister){
+      result=await db.auth.signUp({email,password});
+    }else{
+      result=await db.auth.signInWithPassword({email,password});
+    }
+
+    if(result.error) throw result.error;
+
+    if(isRegister && !result.data.session){
+      error("تم إنشاء الحساب. تحقق من بريدك الإلكتروني إذا طُلب منك ذلك.");
+      return;
+    }
+
+    if(result.data.user){
+      user=result.data.user;
+      await startApp();
+    }
+
+  }catch(e){
+    error(e.message);
+  }finally{
+    $("authBtn").disabled=false;
+  }
+};
+
+// تشغيل التطبيق
+async function startApp(){
+  show("chatPage");
+  await loadRooms();
+}
+
+// تحميل الغرف
+async function loadRooms(){
+  const {data,error:e}=await db
+    .from("rooms")
+    .select("*")
+    .eq("is_public",true)
+    .order("id");
+
+  if(e){
+    alert(e.message);
+    return;
+  }
+
+  $("rooms").innerHTML="";
+
+  data.forEach(room=>{
+    const btn=document.createElement("button");
+    btn.className="room";
+    btn.textContent=room.name;
+
+    btn.onclick=()=>{
+      document.querySelectorAll(".room")
+        .forEach(x=>x.classList.remove("active"));
+
+      btn.classList.add("active");
+      roomId=room.id;
+      loadMessages();
+    };
+
+    $("rooms").appendChild(btn);
+  });
+
+  if(data.length){
+    $("rooms").firstElementChild.click();
+  }
+}
+
+// تحميل الرسائل
+async function loadMessages(){
+  $("chat").innerHTML="جاري تحميل الرسائل...";
+
+  if(channel){
+    await db.removeChannel(channel);
+    channel=null;
+  }
+
+  const {data,error:e}=await db
+    .from("messages")
+    .select("*,users(username)")
+    .eq("room_id",roomId)
+    .order("created_at",{ascending:true});
+
+  if(e){
+    $("chat").textContent=e.message;
+    return;
+  }
+
+  $("chat").innerHTML="";
+  data.forEach(addMessage);
+  scrollChat();
+
+  channel=db.channel("room-"+roomId)
+    .on("postgres_changes",{
+      event:"INSERT",
+      schema:"public",
+      table:"messages",
+      filter:"room_id=eq."+roomId
+    },async payload=>{
+      const {data}=await db
+        .from("messages")
+        .select("*,users(username)")
+        .eq("id",payload.new.id)
+        .single();
+
+      if(data) addMessage(data);
+    })
+    .on("postgres_changes",{
+      event:"UPDATE",
+      schema:"public",
+      table:"messages",
+      filter:"room_id=eq."+roomId
+    },()=>{
+      loadMessages();
+    })
+    .subscribe();
+}
+
+// عرض رسالة
+function addMessage(msg){
+  if(document.getElementById("msg-"+msg.id))return;
+
+  const div=document.createElement("div");
+  div.id="msg-"+msg.id;
+  div.className="msg "+
+    (msg.sender_id===user.id?"me":"other");
+
+  if(msg.deleted_for_all){
+    div.textContent="تم حذف هذه الرسالة";
+    $("chat").appendChild(div);
+    return;
+  }
+
+  const name=document.createElement("div");
+  name.className="name";
+  name.textContent=msg.users?.username||"مستخدم";
+
+  div.appendChild(name);
+
+  if(msg.text){
+    const text=document.createElement("div");
+    text.textContent=msg.text;
+    div.appendChild(text);
+  }
+
+  if(msg.image_url){
+    const img=document.createElement("img");
+    img.src=msg.image_url;
+    img.alt="صورة مرسلة";
+    img.loading="lazy";
+    div.appendChild(img);
+  }
+
+  if(msg.sender_id===user.id){
+    const del=document.createElement("button");
+    del.textContent="🗑️ حذف";
+    del.onclick=()=>deleteMessage(msg.id);
+    div.appendChild(del);
+  }
+
+  $("chat").appendChild(div);
+  scrollChat();
+}
+
+// إرسال رسالة
+async function sendMessage(){
+  const text=$("message").value.trim();
+
+  if(!text || !roomId)return;
+
+  $("sendBtn").disabled=true;
+
+  const {error:e}=await db.from("messages").insert({
+    room_id:roomId,
+    sender_id:user.id,
+    text:text
+  });
+
+  if(e){
+    alert(e.message);
+  }else{
+    $("message").value="";
+  }
+
+  $("sendBtn").disabled=false;
+}
+
+$("sendBtn").onclick=sendMessage;
+
+$("message").addEventListener("keydown",e=>{
+  if(e.key==="Enter")sendMessage();
+});
+
+// رفع الصور
+$("imageBtn").onclick=()=>$("file").click();
+
+$("file").onchange=async()=>{
+  const file=$("file").files[0];
+  if(!file || !roomId)return;
+
+  if(!file.type.startsWith("image/") || file.size>5*1024*1024){
+    alert("اختر صورة لا تتجاوز 5 ميجابايت");
+    $("file").value="";
+    return;
+  }
+
+  const path=user.id+"/"+crypto.randomUUID();
+
+  const {error:e}=await db.storage
+    .from("chat-images")
+    .upload(path,file,{upsert:false});
+
+  if(e){
+    alert(e.message);
+    return;
+  }
+
+  const {data}=db.storage
+    .from("chat-images")
+    .getPublicUrl(path);
+
+  const {error:insertError}=await db.from("messages").insert({
+    room_id:roomId,
+    sender_id:user.id,
+    text:"",
+    image_url:data.publicUrl
+  });
+
+  if(insertError)alert(insertError.message);
+
+  $("file").value="";
+};
+
+// حذف الرسالة
+async function deleteMessage(id){
+  if(!confirm("هل تريد حذف الرسالة؟"))return;
+
+  const {error:e}=await db.from("messages")
+    .delete()
+    .eq("id",id)
+    .eq("sender_id",user.id);
+
+  if(e)alert(e.message);
+}
+
+// الملف الشخصي
+$("profileBtn").onclick=async()=>{
+  const {data,error:e}=await db
+    .from("users")
+    .select("username")
+    .eq("id",user.id)
+    .single();
+
+  if(e){
+    alert(e.message);
+    return;
+  }
+
+  $("username").value=data.username||"";
+  show("profilePage");
+};
+
+$("saveProfile").onclick=async()=>{
+  const name=$("username").value.trim();
+
+  if(!name)return alert("اكتب اسم المستخدم");
+
+  const {error:e}=await db.from("users")
+    .update({username:name})
+    .eq("id",user.id);
+
+  if(e){
+    alert(e.message);
+    return;
+  }
+
+  show("chatPage");
+};
+
+$("backChat").onclick=()=>show("chatPage");
+
+// الخروج
+$("logoutBtn").onclick=async()=>{
+  if(channel)await db.removeChannel(channel);
+
+  await db.auth.signOut();
+  user=null;
+  roomId=null;
+  show("authPage");
+};
+
+// التمرير للأسفل
+function scrollChat(){
+  $("chat").scrollTop=$("chat").scrollHeight;
+}
+
+// متابعة جلسة المستخدم
+db.auth.onAuthStateChange((event,session)=>{
+  if(session?.user){
+    user=session.user;
+    if(event==="SIGNED_IN" || event==="INITIAL_SESSION"){
+      startApp();
+    }
+  }else if(event==="SIGNED_OUT"){
+    user=null;
+    show("authPage");
+  }
+});
+
+$("status").textContent="متصل بالخدمة";
+
+</script>
+</body>
+</html>
